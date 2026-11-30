@@ -46,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import names  # noqa: E402
 
 TOOL = "measure-art"
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 SCHEMA = "october.measure/v1"
 SKETCH_K = 256
 
@@ -170,8 +170,24 @@ def work_key(name: str) -> str:
     return stem or name.lower()
 
 
+CLOUD_ONLY = {"files": 0}  # cloud-only placeholders seen and left unread (reading one would download it)
+
+
+def is_cloud_only(st) -> bool:
+    """A cloud-only file (OneDrive, iCloud, Dropbox, Drive): Windows marks it with RECALL_ON_DATA_ACCESS, RECALL_ON_OPEN or
+    OFFLINE; macOS and Linux show a size but no blocks on disk. st_blocks does not exist on Windows."""
+    flags = getattr(st, "st_file_attributes", 0) or 0
+    if flags & (0x00400000 | 0x00040000 | 0x00001000):
+        return True
+    blocks = getattr(st, "st_blocks", None)
+    return blocks is not None and st.st_size > 0 and blocks == 0
+
+
 def read_head(p: Path, n: int = 4096, tail: int = 0) -> bytes:
     try:
+        if is_cloud_only(p.stat()):
+            CLOUD_ONLY["files"] += 1
+            return b""
         with p.open("rb") as f:
             data = f.read(n)
             if tail:
@@ -563,6 +579,7 @@ def build_doc(m: dict, label: str, tags: list, cutoff: str, roots: int, mode: st
             "duplicate_files": m["dups"], "duplicate_bytes": m["dup_bytes"],
             "placeholders_not_downloaded": m["placeholders"], "unreadable": m["unreadable"],
             "unreadable_folders": m.get("unreadable_dirs", 0), "links_not_followed": m.get("symlinks_skipped", 0),
+            "cloud_only_not_read": CLOUD_ONLY["files"],
             "output_folder_excluded": bool(OPTS.exclude),
             "other_files": m["other_files"], "other_bytes": m["other_bytes"],
             "distinct_designs": designs,
@@ -825,6 +842,11 @@ def unit_fingerprint(p: Path, shallow: bool = False) -> str:
 
 
 def main(argv=None) -> int:
+    for _stream in (sys.stdout, sys.stderr):  # a Windows console in cp1252 must never crash a run on a character
+        try:
+            _stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(description="Count creative and CAD files locally. Counts only.")
     ap.add_argument("roots", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, required=True)

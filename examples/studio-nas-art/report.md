@@ -1,6 +1,6 @@
 # Creative file measurement: studio-nas-art
 
-Measured 2026-11-30 with measure-art 0.5.2. Counts only: no file names, paths or content.
+Measured 2026-11-30 with measure-art 0.5.3. Counts only: no file names, paths or content.
 
 ## 1. Headline
 
@@ -29,14 +29,14 @@ Distinct designs (native and exports grouped): 20; with a native working file: 1
 ## 4. Format versions (from file headers)
 
 - Blender 3.00: 8
-- FBX 3018377.8 binary: 1
-- FBX 1983997.4 binary: 1
-- FBX 1846591.5 binary: 1
-- FBX 3828168.1 binary: 1
-- FBX 993700.4 binary: 1
-- FBX 2643623.2 binary: 1
-- FBX 2511332.7 binary: 1
-- FBX 307855.6 binary: 1
+- FBX 3102520.8 binary: 1
+- FBX 991069.1 binary: 1
+- FBX 525046.0 binary: 1
+- FBX 3499227.2 binary: 1
+- FBX 3656795.5 binary: 1
+- FBX 941124.6 binary: 1
+- FBX 2314007.4 binary: 1
+- FBX 1129504.8 binary: 1
 
 ## 5. Dates
 

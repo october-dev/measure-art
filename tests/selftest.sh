@@ -259,4 +259,17 @@ if os.geteuid() != 0:
     assert t["unreadable_folders"] == 1 and d["labels"]["totals.creative_files"]["label"] == "estimated", t
 print("selftest: 0.5.2 links, unreadable folders and output folder OK")
 PYK
+# 0.5.3: cloud-only files are never read (Windows attributes; st_blocks may not exist); an ascii console never crashes;
+# product slug labels pass
+AS="$WORK/ascii-art"; mkdir -p "$AS/art"; printf 'x' > "$AS/art/héros-v2.psd"
+PYTHONIOENCODING=ascii "$PY" "$HERE/scripts/measure_art.py" "$AS/art" --out "$AS/out" --label maya-quest-mobile > "$AS/log" 2>&1 || { cat "$AS/log"; exit 1; }
+"$PY" - "$HERE/scripts/measure_art.py" <<'PYK3'
+import importlib.util, sys, types
+spec = importlib.util.spec_from_file_location("ma", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+assert m.is_cloud_only(types.SimpleNamespace(st_file_attributes=0x00001000, st_size=5))      # no st_blocks (Windows)
+assert m.is_cloud_only(types.SimpleNamespace(st_file_attributes=0x00040000, st_size=5))
+assert not m.is_cloud_only(types.SimpleNamespace(st_file_attributes=0, st_size=5))
+assert not m.is_cloud_only(types.SimpleNamespace(st_size=5, st_blocks=8))
+print("selftest: 0.5.3 cloud-only files, ascii console, product labels OK")
+PYK3
 echo "selftest: passed"

@@ -65,3 +65,5 @@ Inventories creative working files **on this machine**. The script walks folders
 
 - Read-only. Never move, rename or open files in their applications.
 - Never list file or folder names in the chat or the report. If the user wants to know where the bulk is, answer with counts per top-level folder that the user names themselves.
+
+- **0.5.3:** cloud-only placeholders (OneDrive, iCloud, Dropbox, Drive) are never read, so nothing is downloaded: on Windows they are recognised by their RECALL/OFFLINE attributes (Windows has no `st_blocks`), elsewhere by a size with no blocks on disk; they are counted in `totals.cloud_only_not_read`. Console output never crashes on a Windows code page.
