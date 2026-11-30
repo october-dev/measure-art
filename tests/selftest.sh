@@ -73,6 +73,9 @@ refuse too-short "Nice art. Real craft."
 refuse file-name "It has 2 Blender files. The hero lives in zqhero_v2_final.blend now. It is polished. It ships."
 refuse path "It has 2 Blender files. The hero sits in ZqCharacters/hero/ today. It is polished. It ships."
 refuse name "It has 2 Blender files. Zq Artist painted every poster. It is polished. It ships."
+refuse spelled-email "It has 2 Blender files. Ask jo at studio dot com for more. It is polished. It ships."
+refuse initial-name "It has 2 Blender files. J. Roe painted every poster. It is polished. It ships."
+refuse role-name "It has 2 Blender files. The lead artist Jane Roe painted every poster. It is polished. It ships."
 refuse email "It has 2 Blender files. Write to art@example.com for more. It is polished. It ships."
 refuse invented-number "It has 2 Blender files. It took 40,000 hours to make. It is polished. It ships."
 "$PY" "$HERE/scripts/measure_art.py" "$R" --out "$WORK/nodream" --label demo-art --no-dream 2>/dev/null
@@ -142,4 +145,44 @@ for leak in ("zq", "Zq", "StarterContent", "PS5", "Wwise" + "Project"):
     assert leak not in text, leak
 print("selftest: studio content, cutoffs, labels and restrictions OK")
 PYEOF
+
+# 0.5.0: audit fixes
+X="$WORK/fix05"; mkdir -p "$X/one" "$X/two" "$X/levels/maps"
+for i in $(seq 1 12); do printf "BLENDER-v300lvl$i" > "$X/levels/maps/level$i.blend"; done
+printf 'BLENDER-v300same' > "$X/one/shared.blend"; printf 'BLENDER-v300same' > "$X/two/shared.blend"
+"$PY" - "$HERE/scripts/measure_art.py" <<'PYT'
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("ma", sys.argv[1]); ma = importlib.util.module_from_spec(spec); spec.loader.exec_module(ma)
+t = time.time(); ma.work_key("a" + "1" * 60 + "x.psd"); ma.work_key("_" * 40 + "9" * 40 + ".psd")
+assert time.time() - t < 0.5, "version-suffix regex backtracks on long digit strings"
+assert ma.work_key("hero_v3_final.psd") == ma.work_key("hero.psd") == "hero"
+assert ma.work_key("poster copy 2.png") == "poster" and ma.work_key("level1.psd") != ma.work_key("level12.psd")
+print("selftest: work keys OK")
+PYT
+"$PY" "$HERE/scripts/measure_art.py" "$X/levels" --out "$X/o-lv" --label lv
+"$PY" "$HERE/scripts/measure_art.py" "$X" "$X/one" --out "$X/o-dup" --label dup
+# a changed folder is scanned again on a re-run into the same output
+"$PY" "$HERE/scripts/measure_art.py" "$X/one" --out "$X/o-re" --label re
+printf 'BLENDER-v300new' > "$X/one/added.blend"
+"$PY" "$HERE/scripts/measure_art.py" "$X/one" --out "$X/o-re" --label re
+# a bulk copy that reset modification times: embedded dates are used instead
+B="$X/bulk/folder"; mkdir -p "$B"
+for i in $(seq 1 12); do printf "ISO-10303-21;\nHEADER;\nFILE_NAME('p$i.step','2019-04-0${i:0:1}T10:00:00',('x'),(''),'','','');\n" > "$B/part$i.step"; done
+"$PY" "$HERE/scripts/measure_art.py" "$X/bulk" --out "$X/o-bulk" --label bulk
+if "$PY" "$HERE/scripts/measure_art.py" "$X/one" --out "$X/o-bad" --label "jo@example.org" 2>/dev/null; then echo "email label accepted"; exit 1; fi
+if "$PY" "$HERE/scripts/measure_art.py" "$X/one" --out "$X/o-bad" --tag 'C:\Users\jo\art' 2>/dev/null; then echo "Windows path tag accepted"; exit 1; fi
+if "$PY" "$HERE/scripts/measure_art.py" "$X/one" --out "$X/o-bad" --tag "t:ghp_abcdefghijklmnopqrstuvwxyz0123" 2>/dev/null; then echo "token tag accepted"; exit 1; fi
+"$PY" - "$X" <<'PYC'
+import json, sys, pathlib
+x = pathlib.Path(sys.argv[1]); ld = lambda o: json.loads((x / o / "measure.json").read_text())
+lv = ld("o-lv"); assert lv["by_application"]["Blender"]["distinct_works"] == 12, lv["by_application"]["Blender"]
+d = ld("o-dup"); t = d["totals"]
+assert t["roots"] == 1, ("a root inside another root is not counted twice", t["roots"])
+assert t["creative_files"] == 14 and t["duplicate_files"] == 1, ("same file in two top-level folders", t)
+assert ld("o-re")["totals"]["files_scanned"] == 2, "a changed folder reused its old checkpoint"
+b = ld("o-bulk")
+assert b["dates"]["bulk_copy_suspected"] is True and b["cutoffs"]["pre_2025"]["share"] == 1.0, (b["dates"], b["cutoffs"])
+assert "bulk copy" in b["cutoffs"]["pre_2025"]["note"]
+print("selftest: 0.5.0 audit fixes OK")
+PYC
 echo "selftest: passed"

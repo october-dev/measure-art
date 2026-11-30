@@ -42,7 +42,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 TOOL = "measure-art"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 SCHEMA = "october.measure/v1"
 SKETCH_K = 256
 
@@ -129,7 +129,10 @@ class Opts:
 
 OPTS = Opts()
 CANVA_NAME = re.compile(r"^(untitled design|copy of untitled design)( \(\d+\))?\.", re.I)
-VERSION_SUFFIX = re.compile(r"([ _.-]*(v|ver|version|rev|r)?[ _.-]*\d{1,3}|[ _.-]*(final|old|new|copy|backup|wip|draft|edit|export|latest|\(\d+\)))+$", re.I)
+# One version token at the end of a name, after a separator (or at the start). No nested quantifiers, so long digit
+# strings cannot make it backtrack. A bare number is NOT a version: level1 ... level12 are twelve works.
+VERSION_SUFFIX = re.compile(r"(?:^|[ _.-]+)(?:(?:v|ver|version|rev)[ _.-]?\d{1,4}|r\d{1,4}|\(\d{1,3}\)|copy[ _.-]?\d{1,3}|"
+                            r"final|old|new|copy|backup|wip|draft|edit|export|latest)$", re.I)
 DATE_IN_NAME = re.compile(r"(19|20)\d{2}[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])")
 DWG_VERSIONS = {"AC1009": "R12", "AC1012": "R13", "AC1014": "R14", "AC1015": "2000", "AC1018": "2004",
                 "AC1021": "2007", "AC1024": "2010", "AC1027": "2013", "AC1032": "2018"}
@@ -268,7 +271,8 @@ def new_unit() -> dict:
             "internal_years": Counter(), "canva": 0, "folders_with_native": set(), "exports_with_native": 0,
             "bytes_total": 0, "files_total": 0, "other_files": 0, "other_bytes": 0, "megapixels": [],
             "designs": set(), "designs_native": set(), "creator_months": {}, "creators": set(), "tools": Counter(),
-            "zip": Counter(), "zip_apps": Counter(), "pre_early": 0, "studio": Counter()}
+            "zip": Counter(), "zip_apps": Counter(), "pre_early": 0, "studio": Counter(), "minutes": Counter(),
+            "int_dated": 0, "int_pre": 0, "int_pre_early": 0, "fp_sizes": {}}
 
 
 def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_early: dt.datetime | None = None) -> dict:
@@ -359,6 +363,12 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
                 u["versions"][facts["version"]] += 1
             if facts.get("internal_date"):
                 u["internal_years"][facts["internal_date"][:4]] += 1
+                idt = facts["internal_date"][:10]
+                if re.match(r"(19|20)\d\d-\d\d-\d\d$", idt):
+                    u["int_dated"] += 1
+                    u["int_pre"] += idt < cutoff.strftime("%Y-%m-%d")
+                    if cutoff_early is not None:
+                        u["int_pre_early"] += idt < cutoff_early.strftime("%Y-%m-%d")
                 if facts.get("creator"):
                     u["creator_months"].setdefault(facts["internal_date"][:7], set()).add(facts["creator"])
             if facts.get("creator"):
@@ -370,6 +380,7 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
             when = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc)
             if 1990 <= when.year <= 2100:
                 u["dated"] += 1
+                u["minutes"][str(int(st.st_mtime // 60))] += 1
                 u["years"][str(when.year)] += 1
                 iso = when.strftime("%Y-%m-%d")
                 u["first"] = iso if u["first"] is None or iso < u["first"] else u["first"]
@@ -396,6 +407,7 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
                     u["dup_bytes"] += size
                 seen.add(fp)
                 u["fps"].append(fp)
+                u["fp_sizes"][h(fp)] = size
             if role == "native":
                 key = h(f"{app}|{folder}|{wk}", 12)
                 u["works"].setdefault(app, set()).add(key)
@@ -414,7 +426,7 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
     for k in ("designs", "designs_native", "creators"):
         u[k] = sorted(u[k])
     u["creator_months"] = {k: sorted(v) for k, v in u["creator_months"].items()}
-    for k in ("tools", "zip", "zip_apps", "studio"):
+    for k in ("tools", "zip", "zip_apps", "studio", "minutes"):
         u[k] = dict(u[k])
     for a in u["apps"].values():
         a["roles"] = dict(a["roles"])
@@ -431,7 +443,15 @@ def merge(units: list) -> dict:
     fps = set()
     m["folders_with_native"] = 0
     fps_count = 0
+    fp_units, fp_size = Counter(), {}
+    minutes = Counter()
     for u in units:
+        for k_, sz in u.get("fp_sizes", {}).items():
+            fp_units[k_] += 1
+            fp_size[k_] = sz
+        minutes.update(u.get("minutes", {}))
+        for k_ in ("int_dated", "int_pre", "int_pre_early"):
+            m[k_] += u.get(k_, 0)
         for app, a in u["apps"].items():
             t = m["apps"].setdefault(app, {"files": 0, "bytes": 0, "roles": Counter()})
             t["files"] += a["files"]; t["bytes"] += a["bytes"]; t["roles"].update(a["roles"])
@@ -457,8 +477,17 @@ def merge(units: list) -> dict:
         m["megapixels"] += u["megapixels"]
     m["works"] = works
     m["designs"], m["designs_native"], m["creators"], m["creator_months"] = designs, designs_native, creators, creator_months
+    # the same file in two top-level folders is a duplicate too (each folder is scanned on its own)
+    cross = {k_: c - 1 for k_, c in fp_units.items() if c > 1}
+    m["dups"] += sum(cross.values())
+    m["dup_bytes"] += sum(fp_size[k_] * n for k_, n in cross.items())
     m["fps"] = sorted(fps)[:SKETCH_K]
-    m["fps_count"] = fps_count
+    m["fps_count"] = len(fp_units) if fp_units else fps_count
+    # bulk copy: copying a tree without keeping times stamps most files within a few minutes
+    big = max(10, int(0.01 * m["dated"]))
+    in_bursts = sum(c for c in minutes.values() if c >= big)
+    m["bulk_copy_share"] = round(in_bursts / m["dated"], 3) if m["dated"] else None
+    m["bulk_copy_suspected"] = bool(m["dated"] >= 10 and in_bursts / m["dated"] >= 0.5)
     return m
 
 
@@ -543,7 +572,19 @@ def add_studio_blocks(doc: dict, m: dict, cutoff_early: str, self_flags: dict, o
     sc, t = Counter(m.get("studio") or {}), doc["totals"]
     dated = sum(m["years"].values())
     doc["cutoff_early"] = cutoff_early
-    doc["cutoffs"] = {
+    bulk = m.get("bulk_copy_suspected")
+    if bulk and m.get("int_dated"):
+        n_ = m["int_dated"]
+        doc["pre_cutoff_share"] = round(m["int_pre"] / n_, 3)
+        note = (f"modification times look reset by a bulk copy ({m['bulk_copy_share']:.0%} of dated files fall in a few "
+                f"minutes), so the cutoffs use the dates embedded in {n_:,} files instead")
+        doc["cutoffs"] = {
+            "pre_2025": {"date": doc["cutoff"], "count": m["int_pre"], "share": doc["pre_cutoff_share"], "label": "estimated",
+                         "unit": "creative files with an embedded date", "note": note},
+            "pre_chatgpt": {"date": cutoff_early, "count": m["int_pre_early"], "share": round(m["int_pre_early"] / n_, 3),
+                            "label": "estimated", "unit": "creative files with an embedded date", "note": note}}
+        doc["pre_chatgpt_share"] = doc["cutoffs"]["pre_chatgpt"]["share"]
+    doc["cutoffs"] = doc.get("cutoffs") or {
         "pre_2025": {"date": doc["cutoff"], "count": m["pre"], "share": doc["pre_cutoff_share"],
                      "label": "estimated" if dated else "unknown", "unit": "creative files (modification time)"},
         "pre_chatgpt": {"date": cutoff_early, "count": m.get("pre_early", 0) if dated else None,
@@ -551,6 +592,12 @@ def add_studio_blocks(doc: dict, m: dict, cutoff_early: str, self_flags: dict, o
                         "label": "estimated" if dated else "unknown", "unit": "creative files (modification time)"},
     }
     doc["pre_chatgpt_share"] = doc["cutoffs"]["pre_chatgpt"]["share"]
+    if bulk and not m.get("int_dated"):
+        for c_ in doc["cutoffs"].values():
+            c_["note"] = (f"modification times look reset by a bulk copy ({m['bulk_copy_share']:.0%} of dated files fall in a few "
+                          "minutes) and no embedded dates were found: these shares may describe the copy, not the work")
+    doc["dates"] = {"bulk_copy_suspected": bool(bulk), "files_in_minute_bursts_share": m.get("bulk_copy_share"),
+                    "files_with_embedded_date": m.get("int_dated", 0)}
     loc = {k[4:]: v for k, v in sorted(sc.items()) if k.startswith("loc_")}
     doc["studio_content"] = {
         "audio_middleware": {"wwise_projects": sc.get("wwise_projects", 0), "fmod_projects": sc.get("fmod_projects", 0),
@@ -692,9 +739,49 @@ def dream_mod():
     return mod
 
 
+EMAIL_RX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+ABS_PATH_RX = re.compile(r"(^|[\s\"'=(])(~|/(Users|home|Volumes|private|tmp|var|mnt|media|root|opt|srv|data))(/|$)|"
+                         r"(^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\[\w.-]+\\")
+SECRET_RX = re.compile(r"AKIA[0-9A-Z]{16}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_\w{20,}|\bsk-[A-Za-z0-9_-]{16,}|"
+                       r"\bxox[abprs]-[\w-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|\bAIza[0-9A-Za-z_-]{30,}|\bglpat-[\w-]{20,}")
+
+
+def _strings(o):
+    if isinstance(o, dict):
+        for v in o.values():
+            yield from _strings(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _strings(v)
+    elif isinstance(o, str):
+        yield o
+
+
 def privacy_problems(doc: dict) -> bool:
-    """True when an email address or an absolute path made it into the document."""
-    return bool(re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|/(Users|home|Volumes)/", json.dumps(doc)))
+    """True when an email address, an absolute path (Unix or Windows) or a secret made it into the document, the label
+    and tags included."""
+    return any(EMAIL_RX.search(x) or ABS_PATH_RX.search(x) or SECRET_RX.search(x) for x in _strings(doc))
+
+
+def unit_fingerprint(p: Path, shallow: bool = False) -> str:
+    """Sizes and modification times under a unit (stat only), so a changed folder is scanned again."""
+    if p.is_file():
+        st = p.stat()
+        return f"{st.st_size}:{st.st_mtime_ns}"
+    n = total = newest = 0
+    walker = [(str(p), [], [f for f in os.listdir(p)])] if shallow else os.walk(p)
+    for root, _dirs, files in walker:
+        for f in files:
+            try:
+                st = os.stat(os.path.join(root, f))
+            except OSError:
+                continue
+            if shallow and not os.path.isfile(os.path.join(root, f)):
+                continue
+            n += 1
+            total += st.st_size
+            newest = max(newest, st.st_mtime_ns)
+    return f"{n}:{total}:{newest}"
 
 
 def main(argv=None) -> int:
@@ -725,7 +812,19 @@ def main(argv=None) -> int:
     cutoff_early = dt.datetime.strptime(a.cutoff_early, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
     out = a.out.expanduser().resolve()
     cutoff = dt.datetime.strptime(a.cutoff, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
-    state = out / ".state" / f"{re.sub(r'[^A-Za-z0-9._-]+', '-', a.label)}--{a.mode}--{a.cutoff}--{a.cutoff_early}.jsonl"
+    roots = [r.expanduser().resolve() for r in a.roots]
+    for r in roots:
+        if not r.exists():
+            ap.error(f"root does not exist: {r.name}")
+    kept = []
+    for r in sorted(set(roots), key=lambda p: len(p.parts)):
+        if any(k == r or k in r.parents for k in kept):
+            log("a root inside another root was skipped (its files are already counted)")
+            continue
+        kept.append(r)
+    roots = kept
+    run_key = h("|".join([*map(str, roots), a.mode, a.cutoff, a.cutoff_early, VERSION]), 16)
+    state = out / ".state" / f"{re.sub(r'[^A-Za-z0-9._-]+', '-', a.label)}--{a.mode}--{run_key}.jsonl"
     state.parent.mkdir(parents=True, exist_ok=True)
     if a.force and state.exists():
         state.unlink()
@@ -737,10 +836,6 @@ def main(argv=None) -> int:
                 done[rec["unit"]] = rec["data"]
             except (ValueError, KeyError):
                 continue
-    roots = [r.expanduser().resolve() for r in a.roots]
-    for r in roots:
-        if not r.exists():
-            ap.error(f"root does not exist: {r.name}")
     units = []
     for r in roots:
         names = {p.name for p in r.iterdir()} if r.is_dir() else set()
@@ -750,8 +845,11 @@ def main(argv=None) -> int:
             units.append(("files-only", r))
             units += sorted(p for p in r.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in SKIP_DIRS)
     t0 = time.time()
+    current = []
     for i, unit in enumerate(units, 1):
-        key = h(f"{unit[0]}:{unit[1]}" if isinstance(unit, tuple) else str(unit))
+        key = h((f"{unit[0]}:{unit[1]}" if isinstance(unit, tuple) else str(unit)) + "|" +
+                unit_fingerprint(unit[1] if isinstance(unit, tuple) else unit, shallow=isinstance(unit, tuple)))
+        current.append(key)
         if key in done:
             continue
         data = (scan_unit(unit[1], cutoff, shallow=True, cutoff_early=cutoff_early) if isinstance(unit, tuple)
@@ -760,7 +858,7 @@ def main(argv=None) -> int:
             f.write(json.dumps({"unit": key, "data": data}) + "\n")
         done[key] = data
         log(f"unit {i}/{len(units)} done ({time.time() - t0:.0f}s)")
-    merged = merge(list(done.values()))
+    merged = merge([done[k] for k in dict.fromkeys(current)])  # only this run's units, never stale records
     doc = build_doc(merged, a.label, a.tag, a.cutoff, len(roots), a.mode)
     doc["recommendation"] = recommend(doc)
     add_studio_blocks(doc, merged, a.cutoff_early, self_flags, a.ownership)
