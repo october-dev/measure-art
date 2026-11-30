@@ -33,6 +33,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import stat
 import re
 import struct
 import sys
@@ -45,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import names  # noqa: E402
 
 TOOL = "measure-art"
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 SCHEMA = "october.measure/v1"
 SKETCH_K = 256
 
@@ -129,6 +130,7 @@ RENDER_APPS = {"Image export", "Video export", "Canva export", "PDF export"}
 
 class Opts:
     simple = False
+    exclude: set = set()
 
 
 OPTS = Opts()
@@ -282,7 +284,7 @@ def quick_fp(p: Path, size: int) -> str | None:
 
 def new_unit() -> dict:
     return {"apps": {}, "years": Counter(), "first": None, "last": None, "pre": 0, "dated": 0, "fps": [], "dups": 0,
-            "dup_bytes": 0, "placeholders": 0, "unreadable": 0, "works": {}, "engine_projects": [], "versions": Counter(),
+            "dup_bytes": 0, "placeholders": 0, "unreadable": 0, "unreadable_dirs": 0, "symlinks_skipped": 0, "works": {}, "engine_projects": [], "versions": Counter(),
             "internal_years": Counter(), "canva": 0, "folders_with_native": set(), "exports_with_native": 0,
             "bytes_total": 0, "files_total": 0, "other_files": 0, "other_bytes": 0, "megapixels": [],
             "designs": set(), "designs_native": set(), "creator_months": {}, "creators": set(), "tools": Counter(),
@@ -301,7 +303,9 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
     elif shallow:  # only the loose files directly inside a root
         walker = [(str(top), [], sorted(f for f in os.listdir(top) if (top / f).is_file()))]
     else:
-        walker = os.walk(top)
+        def _err(_e):  # a folder with no read permission: counted, never silently skipped
+            u["unreadable_dirs"] += 1
+        walker = os.walk(top, onerror=_err)  # never follows folder links
     for root, dirs, files in walker:
         rp = Path(root)
         segs = set(rp.parts)
@@ -323,7 +327,8 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
                 u["engine_projects"].append({"engine": "Unreal", "version": None})
             elif "project.godot" in files:
                 u["engine_projects"].append({"engine": "Godot", "version": None})
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")
+                       and os.path.realpath(os.path.join(root, d)) not in OPTS.exclude]
         for name in files:
             if name.startswith(".") or name.endswith(".meta"):
                 continue
@@ -333,7 +338,10 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
             except OSError:
                 u["unreadable"] += 1
                 continue
-            if not p.is_file():
+            if stat.S_ISLNK(st.st_mode):  # a link may point outside the root or at a file already counted
+                u["symlinks_skipped"] += 1
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue
             size = st.st_size
             u["files_total"] += 1
@@ -479,7 +487,7 @@ def merge(units: list) -> dict:
         m["years"].update(u["years"]); m["versions"].update(u["versions"]); m["internal_years"].update(u["internal_years"])
         m["studio"].update(u.get("studio", {}))
         m["pre_early"] += u.get("pre_early", 0)
-        for k in ("pre", "dated", "dups", "dup_bytes", "placeholders", "unreadable", "canva", "exports_with_native",
+        for k in ("pre", "dated", "dups", "dup_bytes", "placeholders", "unreadable", "unreadable_dirs", "symlinks_skipped", "canva", "exports_with_native",
                   "bytes_total", "files_total", "other_files", "other_bytes", "folders_with_native"):
             m[k] += u[k]
         for k, cmp in (("first", min), ("last", max)):
@@ -554,6 +562,8 @@ def build_doc(m: dict, label: str, tags: list, cutoff: str, roots: int, mode: st
             "engine_projects": len(m["engine_projects"]),
             "duplicate_files": m["dups"], "duplicate_bytes": m["dup_bytes"],
             "placeholders_not_downloaded": m["placeholders"], "unreadable": m["unreadable"],
+            "unreadable_folders": m.get("unreadable_dirs", 0), "links_not_followed": m.get("symlinks_skipped", 0),
+            "output_folder_excluded": bool(OPTS.exclude),
             "other_files": m["other_files"], "other_bytes": m["other_bytes"],
             "distinct_designs": designs,
             "designs_with_native_share": round(len(m["designs_native"]) / designs, 3) if designs else None,
@@ -655,6 +665,8 @@ def add_studio_blocks(doc: dict, m: dict, cutoff_early: str, self_flags: dict, o
                            "ownership_basis": "self_reported" if ownership else "default (the seller owns its data)", "flags": flags}
     lab = "estimated" if simple else "verified"
     meth = "listing and file metadata only (simple mode)" if simple else None
+    if not simple and (t.get("unreadable_folders") or 0):
+        lab, meth = "estimated", f"{t['unreadable_folders']} folders could not be read (permissions), so totals are a floor"
     L = {}
     for path in ("totals.creative_files", "totals.native_files", "totals.export_files", "totals.engine_asset_files",
                  "totals.creative_bytes", "totals.cad_files", "totals.engine_projects"):
@@ -694,7 +706,7 @@ def render(d: dict) -> str:
          f"- {fmt(t['creative_files'])} creative files ({human_bytes(t['creative_bytes'])}): "
          f"{fmt(t['native_files'])} native working files, {fmt(t['export_files'])} exports, "
          f"{fmt(t['engine_asset_files'])} engine assets",
-         f"- {fmt(t['distinct_works'])} distinct works ({fmt(t['native_files_per_work'])} native files per work); "
+         f"- {fmt(t['distinct_works'])} distinct works ({t['native_files_per_work'] if t['native_files_per_work'] is not None else 'n/a'} native files per work); "
          f"{fmt(t['engine_projects'])} engine projects",
          f"- File dates {d['span']['first']} to {d['span']['last']}; {fmt(d['pre_cutoff_share'])} before {d['cutoff']}",
          f"- Full run: **{d['recommendation']['full_run']}** ({'; '.join(d['recommendation']['reasons']) or 'little to measure'})"
@@ -864,14 +876,22 @@ def main(argv=None) -> int:
                 done[rec["unit"]] = rec["data"]
             except (ValueError, KeyError):
                 continue
+    OPTS.exclude = {os.path.realpath(out)} if any(r == out or r in out.parents for r in roots) else set()
     units = []
+    unreadable_roots = 0
     for r in roots:
-        names = {p.name for p in r.iterdir()} if r.is_dir() else set()
+        try:
+            names = {p.name for p in r.iterdir()} if r.is_dir() else set()
+        except OSError:
+            unreadable_roots += 1
+            log("a root could not be read (permissions): counted as unreadable")
+            continue
         if not r.is_dir() or {"Assets", "ProjectSettings"} <= names or any(n.endswith(".uproject") for n in names):
             units.append(r)  # a single file or an engine project: one unit
         else:
             units.append(("files-only", r))
-            units += sorted(p for p in r.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in SKIP_DIRS)
+            units += sorted(p for p in r.iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
+                            and p.name not in SKIP_DIRS and os.path.realpath(p) not in OPTS.exclude)
     t0 = time.time()
     current = []
     for i, unit in enumerate(units, 1):
@@ -889,6 +909,7 @@ def main(argv=None) -> int:
     merged = merge([done[k] for k in dict.fromkeys(current)])  # only this run's units, never stale records
     doc = build_doc(merged, a.label, a.tag, a.cutoff, len(roots), a.mode)
     doc["recommendation"] = recommend(doc)
+    doc["totals"]["unreadable_folders"] = doc["totals"].get("unreadable_folders", 0) + unreadable_roots
     add_studio_blocks(doc, merged, a.cutoff_early, self_flags, a.ownership)
     dm = dream_mod()
     doc["dream"] = dm.pending()

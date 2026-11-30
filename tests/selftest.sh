@@ -230,4 +230,33 @@ assert b["dates"]["bulk_copy_suspected"] is True
 assert b["cutoffs"]["pre_2025"]["share"] is None and b["cutoffs"]["pre_2025"]["label"] == "unknown" and b["pre_cutoff_share"] is None, b["cutoffs"]
 print("selftest: 0.5.1 template content, compiled objects and bulk-copy dates OK")
 PYC
+
+# 0.5.2: links are not followed, unreadable folders are counted, the output folder inside a root is not scanned.
+K="$WORK/fix052"; mkdir -p "$K/root/art" "$K/root/locked" "$K/outside" "$K/root/out"
+"$PY" -c "
+import os, sys
+r = sys.argv[1]
+for i in range(4):
+    p = os.path.join(r, 'root', 'art', f'piece{i}.psd'); open(p, 'wb').write(os.urandom(64 + i)); os.utime(p, (1_600_000_000 + i * 900000,) * 2)
+open(os.path.join(r, 'outside', 'big.psd'), 'wb').write(os.urandom(200))
+open(os.path.join(r, 'root', 'locked', 'hidden.psd'), 'wb').write(os.urandom(70))
+open(os.path.join(r, 'root', 'out', 'old.psd'), 'wb').write(os.urandom(90))
+os.symlink(os.path.join(r, 'outside', 'big.psd'), os.path.join(r, 'root', 'art', 'link.psd'))
+os.symlink(os.path.join(r, 'root', 'art', 'piece0.psd'), os.path.join(r, 'root', 'art', 'again.psd'))
+os.symlink(os.path.join(r, 'outside'), os.path.join(r, 'root', 'linkdir'))
+" "$K"
+chmod 000 "$K/root/locked"
+"$PY" "$HERE/scripts/measure_art.py" "$K/root" --out "$K/root/out" --label k --no-dream 2>/dev/null
+chmod 755 "$K/root/locked"
+"$PY" - "$K" <<'PYK'
+import json, pathlib, sys, os
+k = pathlib.Path(sys.argv[1])
+d = json.loads((k / "root/out/measure.json").read_text())
+t = d["totals"]
+assert t["creative_files"] == 4, ("links and the output folder are not counted", t["creative_files"])
+assert t["links_not_followed"] == 2 and t["output_folder_excluded"] is True, t
+if os.geteuid() != 0:
+    assert t["unreadable_folders"] == 1 and d["labels"]["totals.creative_files"]["label"] == "estimated", t
+print("selftest: 0.5.2 links, unreadable folders and output folder OK")
+PYK
 echo "selftest: passed"

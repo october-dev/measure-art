@@ -3,3 +3,5 @@
 Everything in this folder is **synthetic**. "Example Studio", its games ("Starfall Drift", "Tiny Harbor"), labels, counts, dates, fingerprints and the "Why this is special" paragraphs are invented to show the output format. They describe no real company or dataset.
 
 `studio-nas-art/dream.txt` is the synthetic draft that `scripts/add_dream.py` validated and inserted as the "Why this is special" section at the end of `report.md`.
+
+`bash examples/build_example.sh` rebuilds `studio-nas-art/` from a small synthetic tree with the current version, so the example always matches it.
