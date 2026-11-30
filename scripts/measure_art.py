@@ -41,8 +41,11 @@ import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import names  # noqa: E402
+
 TOOL = "measure-art"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 SCHEMA = "october.measure/v1"
 SKETCH_K = 256
 
@@ -114,7 +117,8 @@ LOC_EXTS = {".po", ".pot", ".xliff", ".xlf", ".ink", ".yarn", ".arb", ".strings"
 ENGINE_CONTENT_EXTS = (".uasset", ".umap", ".unity", ".prefab", ".tscn")
 TEMPLATE_DIRS = {"StarterContent", "ThirdPerson", "ThirdPersonBP", "FirstPerson", "FirstPersonBP", "Mannequin", "Mannequins",
                  "LevelPrototyping", "Megascans", "MSPresets", "TopDown", "TopDownBP", "VehicleTemplate"}
-ASSET_STORE_DIRS = {"AssetStoreTools", "Standard Assets", "TextMesh Pro"}
+ASSET_STORE_DIRS = {"AssetStoreTools", "Standard Assets", "StandardAssets", "TextMesh Pro", "Starter Content",
+                    "Sample Content", "SampleContent", "Sample Assets", "Sample Packs", "SamplePack", "Free Assets"}
 RESTRICTION_FLAGS = ("client_owned", "platform_nda", "third_party_middleware", "player_personal_data",
                      "staff_personal_data", "secrets")
 PLATFORM_DIRS = {"ps4", "ps5", "orbis", "prospero", "xboxone", "xboxseries", "scarlett", "gdk", "gamecore", "xdk", "switch",
@@ -253,6 +257,17 @@ def list_zip(p: Path, u: dict) -> None:
         u["zip"]["unreadable_zips"] += 1
 
 
+def wavefront_obj(p: Path, size: int) -> bool:
+    """A Wavefront .obj is text (v / vt / f / o / g / mtllib lines). Compiled object files (.obj from C/C++ builds) are
+    binary: COFF, ELF, Mach-O or anything with NUL bytes in its head."""
+    head = read_head(p, 1024)
+    if not head:
+        return size == 0
+    if head.startswith((b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe")) or b"\x00" in head:
+        return False
+    return bool(re.search(rb"(?m)^(#|v |vt |vn |f |o |g |mtllib |usemtl |s )", head))
+
+
 def quick_fp(p: Path, size: int) -> str | None:
     if size == 0:
         return None
@@ -336,11 +351,17 @@ def scan_unit(top: Path, cutoff: dt.datetime, shallow: bool = False, cutoff_earl
                 sc["wwise_projects" if ext == ".wproj" else "fmod_projects"] += 1
             if ext in (".bnk", ".bank"):
                 sc["sound_banks"] += 1
+            if ext == ".obj" and app_role is not None and not wavefront_obj(p, size):
+                sc["compiled_object_files"] += 1  # compiled code (COFF/ELF/Mach-O), not a 3D mesh
+                app_role = None
             if app_role is not None:
                 if in_template:
                     sc["template_content_files"] += 1
                 if in_store:
                     sc["asset_store_or_marketplace_files"] += 1
+                if in_template or in_store:  # starter content, templates, store and sample packs: not the studio's own art
+                    sc["template_or_store_bytes"] += size
+                    continue
             if app_role is None:
                 u["other_files"] += 1
                 u["other_bytes"] += size
@@ -594,8 +615,10 @@ def add_studio_blocks(doc: dict, m: dict, cutoff_early: str, self_flags: dict, o
     doc["pre_chatgpt_share"] = doc["cutoffs"]["pre_chatgpt"]["share"]
     if bulk and not m.get("int_dated"):
         for c_ in doc["cutoffs"].values():
-            c_["note"] = (f"modification times look reset by a bulk copy ({m['bulk_copy_share']:.0%} of dated files fall in a few "
-                          "minutes) and no embedded dates were found: these shares may describe the copy, not the work")
+            c_.update(count=None, share=None, label="unknown",
+                      note=(f"modification times look reset by a bulk copy ({m['bulk_copy_share']:.0%} of dated files fall in a "
+                            "few minutes) and no embedded dates were found: the age of these files is unknown, not 0"))
+        doc["pre_cutoff_share"] = doc["pre_chatgpt_share"] = None
     doc["dates"] = {"bulk_copy_suspected": bool(bulk), "files_in_minute_bursts_share": m.get("bulk_copy_share"),
                     "files_with_embedded_date": m.get("int_dated", 0)}
     loc = {k[4:]: v for k, v in sorted(sc.items()) if k.startswith("loc_")}
@@ -605,6 +628,9 @@ def add_studio_blocks(doc: dict, m: dict, cutoff_early: str, self_flags: dict, o
         "localisation": {"files": sum(loc.values()), "by_format": loc},
         "engine_content": {e[1:]: sc.get("engine_" + e[1:], 0) for e in ENGINE_CONTENT_EXTS},
         "template_content_files": sc.get("template_content_files", 0),
+        "template_or_store_bytes": sc.get("template_or_store_bytes", 0),
+        "excluded_from_headline": "starter, template, store and sample-pack content is listed here, not in totals",
+        "compiled_object_files_not_3d": sc.get("compiled_object_files", 0),
         "asset_store_or_marketplace_files": sc.get("asset_store_or_marketplace_files", 0),
         "asset_store_packages": sc.get("asset_store_packages", 0),
         "blueprints": None, "blueprint_nodes": None, "blueprints_label": "not_applicable",
@@ -740,7 +766,7 @@ def dream_mod():
 
 
 EMAIL_RX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-ABS_PATH_RX = re.compile(r"(^|[\s\"'=(])(~|/(Users|home|Volumes|private|tmp|var|mnt|media|root|opt|srv|data))(/|$)|"
+ABS_PATH_RX = re.compile(r"(^|[^\w.])(~|/(Users|home|Volumes|private|tmp|var|mnt|media|root|opt|srv|data))(/|$)|"
                          r"(^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\[\w.-]+\\")
 SECRET_RX = re.compile(r"AKIA[0-9A-Z]{16}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_\w{20,}|\bsk-[A-Za-z0-9_-]{16,}|"
                        r"\bxox[abprs]-[\w-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|\bAIza[0-9A-Za-z_-]{30,}|\bglpat-[\w-]{20,}")
@@ -758,9 +784,11 @@ def _strings(o):
 
 
 def privacy_problems(doc: dict) -> bool:
-    """True when an email address, an absolute path (Unix or Windows) or a secret made it into the document, the label
-    and tags included."""
-    return any(EMAIL_RX.search(x) or ABS_PATH_RX.search(x) or SECRET_RX.search(x) for x in _strings(doc))
+    """True when an email address, an absolute path (Unix or Windows) or a secret made it into the document, or the label
+    or a tag holds a URL, any file-system path or a person's name."""
+    if any(EMAIL_RX.search(x) or ABS_PATH_RX.search(x) or SECRET_RX.search(x) for x in _strings(doc)):
+        return True
+    return any(names.label_problems(x) for x in [doc.get("label") or ""] + list(doc.get("tags") or []))
 
 
 def unit_fingerprint(p: Path, shallow: bool = False) -> str:

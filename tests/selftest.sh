@@ -112,6 +112,14 @@ printf 'x' > "$S/ZqUnity/Assets/Plugins/ZqVendor/icon.png"; printf 'x' > "$S/ZqU
 printf 'x' > "$S/ZqGodot/zq.tscn"; printf 'x' > "$S/ZqPlat/PS5/zqbutton.png"
 touch -t 202101010000 "$S/ZqAudio/WwiseProject/ZqGame.wproj" "$S/ZqLoc/fr.po"
 touch -t 202306010000 "$S/ZqAudio/Fmod/ZqGame.fspro"
+# spread the other files over 2025 days, so this ordinary folder doesn't look like a bulk copy
+"$PY" - "$S" <<'PYT'
+import os, sys, pathlib
+for i, p in enumerate(sorted(x for x in pathlib.Path(sys.argv[1]).rglob("*") if x.is_file())):
+    if os.stat(p).st_mtime > 1700000000:
+        t = 1736000000 + i * 86400 * 3
+        os.utime(p, (t, t))
+PYT
 "$PY" "$HERE/scripts/measure_art.py" "$S" --out "$WORK/studio-out" --label studio --no-dream 2>/dev/null
 "$PY" "$HERE/scripts/measure_art.py" "$S" --out "$WORK/studio-simple" --label studio --mode simple --no-dream \
   --cutoff-early 2023-12-31 --flag client_owned --flag secrets=no 2>/dev/null
@@ -184,5 +192,42 @@ b = ld("o-bulk")
 assert b["dates"]["bulk_copy_suspected"] is True and b["cutoffs"]["pre_2025"]["share"] == 1.0, (b["dates"], b["cutoffs"])
 assert "bulk copy" in b["cutoffs"]["pre_2025"]["note"]
 print("selftest: 0.5.0 audit fixes OK")
+PYC
+# 0.5.1: template and sample content out of the headline, compiled .obj files, bulk copies with no embedded dates
+Z="$WORK/fix051"; mkdir -p "$Z/proj/Content/StarterContent" "$Z/proj/Content/Game" "$Z/proj/Samples/Starter Content" "$Z/bin" "$Z/bulk"
+"$PY" - "$Z" <<'PYF'
+import os, sys, pathlib
+z = pathlib.Path(sys.argv[1])
+for i in range(4):
+    (z / "proj/Content/StarterContent" / f"rock{i}.fbx").write_bytes(b"fbx-template-%d" % i)
+(z / "proj/Samples/Starter Content/pack.fbx").write_bytes(b"fbx-sample")
+(z / "proj/Content/Game" / "hero.fbx").write_bytes(b"fbx-own")
+(z / "proj/Content/Game" / "hero.obj").write_text("# Wavefront\nv 0 0 0\nv 1 0 0\nf 1 2 1\n")
+(z / "bin" / "main.obj").write_bytes(b"\x64\x86\x02\x00" + b"\x00" * 200)        # a COFF object file from a C++ build
+for i in range(30):
+    (z / "bulk" / f"art{i}.psd").write_bytes(b"8BPS" + b"\x00" * 40 + bytes([i]))
+t = 1736000000
+for i, p in enumerate(sorted(x for x in (z / "proj").rglob("*") if x.is_file()) + [z / "bin/main.obj"]):
+    os.utime(p, (t + i * 86400 * 5,) * 2)
+PYF
+"$PY" "$HERE/scripts/measure_art.py" "$Z/proj" "$Z/bin" --out "$Z/o" --label art --no-dream 2>/dev/null
+"$PY" "$HERE/scripts/measure_art.py" "$Z/bulk" --out "$Z/ob" --label bulk --no-dream 2>/dev/null
+for bad in "src:/home/jane/art" "https://example.com/x" "owner:Jane Roe"; do
+  if "$PY" "$HERE/scripts/measure_art.py" "$Z/bulk" --out "$Z/obad" --tag "$bad" --no-dream 2>/dev/null; then echo "tag accepted: $bad"; exit 1; fi
+done
+"$PY" - "$Z" <<'PYC'
+import json, sys, pathlib
+z = pathlib.Path(sys.argv[1])
+d = json.loads((z / "o/measure.json").read_text())
+apps = d["by_application"]
+three_d = sum(a["files"] for k, a in apps.items() if k in ("FBX", "3D interchange"))
+assert three_d == 2, ("own hero.fbx and the Wavefront hero.obj only", {k: a["files"] for k, a in apps.items()})
+sc = d["studio_content"]
+assert sc["template_content_files"] == 4 and sc["asset_store_or_marketplace_files"] == 1, sc
+assert sc["compiled_object_files_not_3d"] == 1, sc
+b = json.loads((z / "ob/measure.json").read_text())
+assert b["dates"]["bulk_copy_suspected"] is True
+assert b["cutoffs"]["pre_2025"]["share"] is None and b["cutoffs"]["pre_2025"]["label"] == "unknown" and b["pre_cutoff_share"] is None, b["cutoffs"]
+print("selftest: 0.5.1 template content, compiled objects and bulk-copy dates OK")
 PYC
 echo "selftest: passed"
